@@ -6,6 +6,12 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# Pull in fixed Debian packages: the base image lags behind security updates and the
+# Jenkins Trivy gate fails the build on fixable HIGH/CRITICAL OS vulnerabilities.
+# The date arg (set by the pipeline) invalidates this layer daily so it never goes stale.
+ARG SECURITY_UPDATES_DATE=none
+RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Install dependencies first for layer caching

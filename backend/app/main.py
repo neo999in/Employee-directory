@@ -1,39 +1,21 @@
-import logging
-import time
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.exc import OperationalError
+from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
-from app.core.database import Base, SessionLocal, engine, ensure_fulltext_index
+from app.core.database import Base, SessionLocal, engine
 from app.core.exceptions import register_exception_handlers
 from app.routers.employees import router as employees_router
 from app.routers.health import router as health_router
 from app.seed import seed_database
 
-logger = logging.getLogger("uvicorn.error")
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Retry database connection on startup to handle cold starts (e.g. Docker initialization)
-    max_retries = 10
-    retry_delay = 2
-    for attempt in range(1, max_retries + 1):
-        try:
-            Base.metadata.create_all(bind=engine)  # create the employees table if it doesn't exist
-            ensure_fulltext_index()  # upgrade tables created before the FULLTEXT index existed
-            break
-        except OperationalError as exc:
-            if attempt == max_retries:
-                logger.error(f"Failed to connect to database after {max_retries} attempts.")
-                raise
-            logger.warning(
-                f"Database not ready (attempt {attempt}/{max_retries}): {exc}. Retrying in {retry_delay}s..."
-            )
-            time.sleep(retry_delay)
+    Base.metadata.create_all(bind=engine)  # create the employees table if it doesn't exist
 
     if settings.SEED_ON_STARTUP:
         with SessionLocal() as db:
@@ -54,3 +36,7 @@ register_exception_handlers(app)
 app.include_router(health_router)
 app.include_router(employees_router, prefix="/api")
 
+
+# Serve the built React app from the same origin (registered last so /api and /health win).
+if os.path.isdir(settings.STATIC_DIR):
+    app.mount("/", StaticFiles(directory=settings.STATIC_DIR, html=True), name="frontend")

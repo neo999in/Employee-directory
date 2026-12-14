@@ -4,12 +4,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Read from environment variables / backend/.env. Nothing is hardcoded."""
 
-    DATABASE_URL: str
-    CORS_ORIGINS: str  # comma-separated list of allowed frontend URLs
-
-    DB_POOL_SIZE: int = 10
-    DB_MAX_OVERFLOW: int = 20
-    DB_POOL_RECYCLE_SECONDS: int = 3600
+    DATABASE_URL: str = "sqlite:///./data/employees.db"
+    # Comma-separated frontend origins allowed to call the API (only needed when the
+    # frontend is served from a different origin, e.g. the Vite dev server).
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    # Built frontend (index.html + assets) served by the API. Ignored if the folder is missing.
+    STATIC_DIR: str = "static"
     SEED_ON_STARTUP: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

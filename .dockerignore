@@ -6,6 +6,8 @@
 **/.pytest_cache
 **/node_modules
 **/dist
+**/data
+**/*.db
 .env
 **/.env
-frontend
+backend/tests

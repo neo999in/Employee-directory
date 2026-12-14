@@ -4,85 +4,50 @@ A small internal tool to search employees by **name** or **department**.
 
 - **Frontend:** React + Vite
 - **Backend:** Python + FastAPI (SQLAlchemy)
-- **Database:** MySQL
+- **Database:** SQLite
 
 ## How it works (in one picture)
 
 ```text
-Browser (React)                          Backend (FastAPI)                    MySQL
+Browser (React)                          Backend (FastAPI)                    SQLite
 SearchBar -> useEmployeeSearch -> api ── GET /api/employees?search=rah ──> router -> service -> repository ──> employees table
              (debounce + cancel)                                           (HTTP)    (rules)   (SQL only)
 ```
 
 ## Setup
 
-### Option 1: Docker (Full Stack: Frontend + Backend + MySQL)
-
-Run the entire application in Docker containers:
+### Option 1: Docker (one image: frontend + backend + SQLite)
 
 ```bash
-docker compose up --build
+docker build -t employee-directory .
+docker run -p 8000:8000 -v employee_data:/app/data employee-directory
 ```
 
-- **Frontend App:** http://localhost:5173
-- **Backend API:** http://localhost:8000
+- **App:** http://localhost:8000
 - **Interactive API Docs:** http://localhost:8000/docs
-- **Health Check:** http://localhost:8000/health (200 if MySQL is reachable, 503 if not)
-- **MySQL Database:** `localhost:3306` (Database: `employee_directory`, User: `employee_user`, Password: `employee_pass`)
+- **Health Check:** http://localhost:8000/health
 
-The database is automatically initialized from `backend/schema.sql` and seeded with 20 sample employees on startup. Data is persisted in a named Docker volume (`db_data`).
-
-Useful Docker commands:
-```bash
-# Run in background (detached mode)
-docker compose up -d
-
-# View logs
-docker compose logs -f
-
-# Stop containers
-docker compose down
-
-# Stop and wipe database volume (fresh start)
-docker compose down -v
-```
-
-#### Hot-reload for Development (Optional)
-To enable live code changes without rebuilding, create a `docker-compose.override.yml`:
-```yaml
-services:
-  backend:
-    volumes:
-      - ./backend/app:/app/app:ro
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
-```
+The root `Dockerfile` builds the React app, then serves it and the API from one FastAPI process.
+The SQLite file lives in `/app/data` (the `employee_data` volume keeps it between runs) and is seeded with 20 sample employees on first start.
 
 ---
 
 ### Option 2: Local / Manual Setup
 
-#### 1. Database
-
-```bash
-mysql -u root -p < backend/schema.sql
-```
-
-Creates the `employee_directory` database and the `employees` table.
-
-#### 2. Backend
+#### 1. Backend
 
 ```bash
 cd backend
 python -m venv venv
 # Windows: venv\Scripts\activate     Linux/macOS: source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env              # put your MySQL user/password in DATABASE_URL
+cp .env.example .env
 uvicorn app.main:app --reload --port 8000
 ```
 
-On first start, 20 sample employees are added. API docs: http://localhost:8000/docs
+The SQLite file (`backend/data/employees.db`) is created on first start with 20 sample employees. API docs: http://localhost:8000/docs
 
-#### 3. Frontend
+#### 2. Frontend
 
 ```bash
 cd frontend
@@ -100,15 +65,7 @@ cd backend
 python -m pytest tests -v
 ```
 
-By default the tests use a temporary SQLite file (fast, no setup), which can't run FULLTEXT.
-To test against real MySQL:
-
-```bash
-docker compose -f docker-compose.test.yml up -d --wait
-cd backend
-MYSQL_TEST_URL="mysql+pymysql://root:test@127.0.0.1:3307/employee_test?charset=utf8mb4" python -m pytest tests -v
-docker compose -f docker-compose.test.yml down
-```
+The tests use a temporary SQLite file, so no setup is needed.
 
 ## Project structure
 
@@ -121,10 +78,9 @@ backend/app/
   models/employee.py                employees table (SQLAlchemy)
   schemas/employee.py               response shape (Pydantic)
   core/config.py                    settings from environment variables
-  core/database.py                  connection pool + one session per request
+  core/database.py                  SQLite engine + one session per request
   core/exceptions.py                turns errors into clear JSON + status codes
   seed.py                           sample data
-backend/schema.sql                  MySQL table definition
 
 frontend/src/
   api/employeeApi.js                the only file that calls the backend
@@ -139,23 +95,12 @@ frontend/src/
 
 ## Database choice
 
-**MySQL**, as the assignment prefers it, and the data is a simple, structured table.
+**SQLite**: the data is one small, structured table, and a file database means the whole app ships as a single container with nothing else to run.
 
-The `employees` table (`backend/schema.sql`) has:
+The `employees` table has `id` as the primary key, `email` as `UNIQUE`, and **indexes on `name` and `department`**, the two columns we search.
 
-- `id` as the primary key, `email` as `UNIQUE`
-- **indexes on `name` and `department`**, the two columns we search
-- the `utf8mb4_unicode_ci` collation, so searches ignore case without needing `LOWER()`
-
-**How we connect** (`backend/app/core/database.py`): a SQLAlchemy engine with a **connection pool**,
-and **one session per request**.
-
-Why this approach is suitable:
-
-- **Fast:** connections are reused instead of reconnecting on every request.
-- **Scalable:** the pool limits how many connections we open, so MySQL isn't overloaded under heavy traffic.
-- **Reliable:** `pool_pre_ping` and `pool_recycle` replace dead or old connections automatically.
-- **Safe:** queries are parameterized, which prevents SQL injection, and the credentials are only in `.env`.
+**How we connect** (`backend/app/core/database.py`): a SQLAlchemy engine and **one session per request**.
+Queries are parameterized, which prevents SQL injection, and the database location is only in `DATABASE_URL`.
 
 ## How search performance is optimized
 
@@ -169,19 +114,11 @@ Why this approach is suitable:
 
 **Backend: cheaper queries**
 
-1. **Word search with FULLTEXT:** terms of 3+ characters use a `FULLTEXT(name, department)` index in boolean mode:
-   `MATCH(name, department) AGAINST ('+sharma* +eng*' IN BOOLEAN MODE)`. Every term must start a word,
-   so "Sharma" finds "Rahul Sharma" and "resources" finds "Human Resources".
-2. **Indexed prefix search for short terms:** 1-2 character terms (like "HR") are below InnoDB's minimum indexed word length (3),
-   so they use `name LIKE 'hr%' OR department LIKE 'hr%'` on the normal B-tree indexes. Short terms match the *start* of the name/department only.
-3. **Pagination:** results are paginated (`limit` is at most 100, `offset`), and the total is counted with `COUNT()` in SQL (`count` in the response).
-4. **Safe input:** the search is split into plain word tokens, so boolean operators (`+ - * " ( )`) and `%` / `_` typed by the user can't change the query.
+1. **Word-prefix search:** every term must start a word in the name or department, so "Sharma" finds "Rahul Sharma" and "resources" finds "Human Resources". Matching is case-insensitive.
+2. **Pagination:** results are paginated (`limit` is at most 100, `offset`), and the total is counted with `COUNT()` in SQL (`count` in the response).
+3. **Safe input:** the search is split into plain word tokens, and `%` / `_` typed by the user are escaped, so they can't change the query.
 
-Notes:
-- The search needs at least 2 characters (shorter returns 400; the UI just shows the full list).
-- Docker MySQL runs with `--innodb-ft-enable-stopword=OFF`, otherwise words like "will" are silently ignored by FULLTEXT. On your own MySQL set `innodb_ft_enable_stopword=OFF` before the index is built.
-- Existing databases get the FULLTEXT index added automatically at startup (`ensure_fulltext_index`); `schema.sql` includes it for new ones.
-- The SQLite used by the quick tests only emulates word-prefix matching. The real FULLTEXT queries are tested against MySQL (see Tests).
+Note: the search needs at least 2 characters (shorter returns 400; the UI just shows the full list).
 
 ## API
 
@@ -198,7 +135,7 @@ Notes:
   "department": "Engineering", "designation": "Staff Software Engineer", "date_of_joining": "2021-03-15" } ] }
 ```
 
-`GET /health` returns `200 {"status":"healthy","database":"ok"}`, or `503 {"status":"unhealthy","database":"unreachable"}` when MySQL can't be reached.
+`GET /health` returns `200 {"status":"healthy","database":"ok"}`, or `503 {"status":"unhealthy","database":"unreachable"}` when the database can't be reached.
 
 Errors always come back as `{ "detail": "message" }`:
 
@@ -215,10 +152,10 @@ Nothing is hardcoded. Each app reads a `.env` file; copy the `.env.example` file
 
 | Variable | App | Purpose |
 |---|---|---|
-| `DATABASE_URL` | backend | MySQL connection string |
+| `DATABASE_URL` | backend | SQLite URL (default `sqlite:///./data/employees.db`) |
 | `CORS_ORIGINS` | backend | frontend URL(s) allowed to call the API |
 | `VITE_API_BASE_URL` | frontend | backend API URL |
-| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_RECYCLE_SECONDS` | backend | optional: connection pool tuning |
+| `STATIC_DIR` | backend | optional: folder with the built frontend to serve (set in the Docker image) |
 | `SEED_ON_STARTUP` | backend | optional: add sample data when the table is empty (default `true`) |
 
 To run in another environment (dev, staging, prod), change these values. No code changes are needed.
@@ -237,7 +174,7 @@ Nothing else has to change.
 | FE2: loading / results / no results / error | `components/EmployeeList.jsx` |
 | FE3: reusable components, no API logic in UI | `SearchBar`, `EmployeeCard`, `EmployeeList`; API calls are only in `api/` + `hooks/` |
 | FE4: API URL from env | `VITE_API_BASE_URL` in `api/employeeApi.js` |
-| BE1: MySQL table + safe, scalable connection | `schema.sql`, `core/database.py` |
-| BE2: efficient `GET /employees?search=` | `repositories/employee_repository.py` (FULLTEXT + indexed prefix search, pagination) |
+| BE1: SQLite table + safe connection | `models/employee.py`, `core/database.py` |
+| BE2: efficient `GET /employees?search=` | `repositories/employee_repository.py` (word-prefix search, pagination) |
 | BE3: validation + clear errors | `routers/employees.py` (param rules), `core/exceptions.py` (400/422/503/500) |
 | BE4: routers / services / repository | `routers/`, `services/`, `repositories/` |

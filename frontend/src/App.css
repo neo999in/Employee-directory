@@ -31,7 +31,7 @@
 .brand-icon {
   display: flex;
   align-items: center;
-  color: var(--text);
+  color: #2563eb;
 }
 
 .brand-name {
